@@ -1,22 +1,28 @@
 #!/usr/bin/env python3
-import time
-import sys
-import os
+"""XDP-L2-Guard v2 CO-RE loader and lifecycle orchestrator."""
+
+from __future__ import annotations
+
 import argparse
+import os
 import subprocess
-import json
-import struct
+import sys
+import time
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from utils import setup_logger, int_to_ip
+from bpf_codec import parse_action_map_dump, parse_total_dropped_dump
+from utils import setup_logger
 
-def run_cmd(cmd):
+
+def run_cmd(cmd: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, shell=True, text=True, capture_output=True)
 
-def main():
-    parser = argparse.ArgumentParser(description="XDP-L2-Guard CO-RE Control Plane")
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="XDP-L2-Guard v2 CO-RE Control Plane")
     parser.add_argument("-i", "--interface", required=True, help="Network interface")
     parser.add_argument("--generic", action="store_true", help="Force XDP generic mode")
+    parser.add_argument("--debug", action="store_true", help="Compile data plane with DEBUG_XDP=1")
     parser.add_argument("-n", "--non-interactive", action="store_true", help="Exit after attachment")
     args = parser.parse_args()
 
@@ -28,11 +34,12 @@ def main():
 
     logger.info(f"Initializing engine on {interface}")
 
-    compile_res = run_cmd(f"make -C {project_root}")
+    make_target = "DEBUG=1 all" if args.debug else "all"
+    compile_res = run_cmd(f"make -C {project_root} clean && make -C {project_root} {make_target}")
     if compile_res.returncode != 0:
         logger.error(f"Compilation error:\n{compile_res.stderr}")
         sys.exit(1)
-    
+
     if not os.path.exists(bpf_obj_file):
         logger.error("Error: filter.o not found")
         sys.exit(1)
@@ -43,16 +50,17 @@ def main():
 
     run_cmd(f"ip link set dev {interface} xdpgeneric off")
     run_cmd(f"ip link set dev {interface} xdpdrv off")
-    run_cmd(f"ip link set dev {interface} xdp off") 
-    
-    attach_res = run_cmd(f"ip -force link set dev {interface} {xdp_mode} obj {bpf_obj_file} sec xdp")
-    
+    run_cmd(f"ip link set dev {interface} xdp off")
+
+    attach_res = run_cmd(
+        f"ip -force link set dev {interface} {xdp_mode} obj {bpf_obj_file} sec xdp"
+    )
     if attach_res.returncode != 0:
         logger.error(f"Mount error:\n{attach_res.stderr}")
         sys.exit(1)
 
     logger.info("Attached to XDP")
-    
+
     if args.non_interactive:
         return
 
@@ -62,24 +70,23 @@ def main():
         while True:
             time.sleep(1)
             dump_res = run_cmd("bpftool -j map dump name action_map")
-            
+            total_res = run_cmd("bpftool -j map dump name total_dropped")
+            total_drops = (
+                parse_total_dropped_dump(total_res.stdout)
+                if total_res.returncode == 0 and total_res.stdout.strip()
+                else 0
+            )
+
             if dump_res.returncode == 0 and dump_res.stdout.strip():
-                map_data = json.loads(dump_res.stdout)
-                if map_data:
-                    print("\n" + "-"*50)
-                    logger.info("Active drops:")
-                    for item in map_data:
-                        try:
-                            drop_count = item["value"]["dropped_packets"]
-                            ip_addr = int_to_ip(item["key"])
-                            logger.info(f" -> Source [{ip_addr}] blocked: {drop_count} pkts")
-                        except Exception:
-                            key_bytes = bytes([int(x, 16) for x in item["key"]])
-                            val_bytes = bytes([int(x, 16) for x in item["value"]])
-                            ip_addr = int_to_ip(struct.unpack("<I", key_bytes)[0])
-                            drop_count = struct.unpack("<Q", val_bytes[16:24])[0]
-                            logger.info(f" -> Source [{ip_addr}] blocked: {drop_count} pkts")
-                    print("-"*50)
+                rules = parse_action_map_dump(dump_res.stdout)
+                if rules:
+                    print("\n" + "-" * 50)
+                    logger.info(f"Total dropped: {total_drops} | Active rules: {len(rules)}")
+                    for rule in rules:
+                        logger.info(
+                            f" -> Source [{rule.src_ip}] action={rule.action_name} blocked={rule.dropped_packets} pkts"
+                        )
+                    print("-" * 50)
                 else:
                     sys.stdout.write(". ")
                     sys.stdout.flush()
@@ -91,9 +98,11 @@ def main():
         print()
         logger.info("SIGINT caught. Dismantling...")
     finally:
+        logger.info(f"Detaching XDP from {interface}...")
         run_cmd(f"ip link set dev {interface} {xdp_mode} off")
         run_cmd(f"ip link set dev {interface} xdp off")
-        logger.info(f"Detached from {interface}")
+        logger.info("Cleanup complete")
+
 
 if __name__ == "__main__":
     main()

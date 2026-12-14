@@ -1,5 +1,6 @@
 # XDP-L2-Guard v2
 
+[![CI](https://github.com/KTaraszkiewicz/XDP-L2-Guard-v2/actions/workflows/ci.yml/badge.svg)](https://github.com/KTaraszkiewicz/XDP-L2-Guard-v2/actions/workflows/ci.yml)
 [![Kernel Compatibility](https://img.shields.io/badge/Kernel-5.15%2B-blue.svg)](https://kernel.org)
 [![Platform](https://img.shields.io/badge/Platform-Ubuntu%2022.04%20LTS-orange.svg)](https://ubuntu.com)
 [![Technology](https://img.shields.io/badge/Technology-eBPF%20%2F%20XDP%20Native-blueviolet.svg)](https://ebpf.io)
@@ -7,17 +8,18 @@
 
 > **Origin & Attribution:** Independent Blue Team / Network Defense evolution of [KTaraszkiewicz/XDP-L2-Guard](https://github.com/KTaraszkiewicz/XDP-L2-Guard), originally co-authored with Józef Sztabiński.
 
-A high-performance Layer 2/Layer 3 packet filtering and DDoS mitigation engine built on **eBPF** (extended Berkeley Packet Filter) and **XDP** (eXpress Data Path).
+A high-performance Layer 2/Layer 3 packet filtering, autonomous DDoS mitigation, and kernel telemetry engine built on **eBPF** (extended Berkeley Packet Filter) and **XDP** (eXpress Data Path).
 
-By dropping or redirecting frames directly at the network interface driver level—completely bypassing Linux network stack `sk_buff` allocations—XDP-L2-Guard provides real-time volumetric mitigation and live kernel telemetry without exhausting host resources.
+By inspecting and dropping or redirecting frames directly at the network interface driver level—before Linux `sk_buff` allocation—XDP-L2-Guard v2 delivers lock-free per-CPU counters, automated PPS/SYN flood mitigation, and SIEM/Prometheus-ready Blue Team telemetry.
 
 ## Features
 
-- **Microsecond Latency**: Acts directly on the NIC's DMA ring buffer before `sk_buff` allocation.
-- **Low CPU Overhead**: Mitigates volumetric floods at the driver boundary rather than inside Netfilter (`iptables`).
-- **Rich Action Set**: Supports `PASS`, `DROP`, `TX` (fast-path ICMP Echo bounce), `NAT` (stateless IPv4 destination rewrite), and `REDIRECT` (L2 forwarding via `BPF_MAP_TYPE_DEVMAP`).
-- **Familiar CLI**: `guard.py` offers an `iptables`-like syntax (`-A`, `-D`, `-L`, `-j`) for managing BPF map rules dynamically.
-- **CO-RE Architecture**: "Compile Once - Run Everywhere" AOT compilation targeting `bpf` via `clang` and `Makefile`.
+- **Lock-Free Per-CPU Data Plane**: Uses `BPF_MAP_TYPE_PERCPU_ARRAY` and `BPF_MAP_TYPE_LRU_PERCPU_HASH` to eliminate atomic cache-line bouncing across cores and resist spoofed-IP map exhaustion.
+- **Zero-Overhead Production Hot Path**: Kernel `bpf_printk` diagnostics are compiled out by default and gated behind `DEBUG=1`.
+- **Autonomous PPS / SYN Flood Mitigation**: Configurable per-source sliding-window rate limiter (`--auto-mitigate on --pps-threshold 1000 --ban-ttl 60 --syn-only`) enforced directly in XDP with automatic TTL expiration.
+- **Ring Buffer Event Stream (`events_rb`)**: Emits structured `xdp_event` alerts (`RULE_DROP`, `AUTO_BAN`, `AUTO_DROP`, `REDIRECT`) with L3/L4 ports and TCP flags.
+- **SOC & Observability Integrations**: Exports **Prometheus `/metrics`** (`metrics_server.py`), **Elastic Common Schema (ECS 8.x)** JSON, **Syslog CEF**, and includes a ready-to-import [Grafana Dashboard](dashboards/grafana-xdp-guard.json).
+- **Rich Action Set**: Supports `PASS`, `DROP`, `TX` (fast-path ICMP Echo bounce), `NAT` (stateless IPv4 destination rewrite), and `REDIRECT` (`BPF_MAP_TYPE_DEVMAP`).
 
 ## Installation
 
@@ -39,57 +41,70 @@ By dropping or redirecting frames directly at the network interface driver level
 
 ## Quickstart
 
-Start the core XDP loader and attach the data-plane to your network interface. For demonstration, we'll use `eth0`:
+Start the core XDP loader and attach the data-plane to your network interface:
 
 ```bash
-# Start the XDP orchestrator (use --generic for testing environments like VMs/veth)
+# Production build & attach (use --generic for VMs/veth, --debug to enable trace_pipe logs)
 sudo python3 src/control_plane/loader.py --interface eth0
 ```
 
-With the engine running, open another terminal and use `guard.py` to mitigate threats.
-
-### Adding a rule (Drop IP)
+### Static Filtering Rules (`guard.py`)
 ```bash
-sudo python3 src/control_plane/guard.py -A -d 192.168.1.100 -j DROP
-```
+# Drop traffic from a source IP
+sudo python3 src/control_plane/guard.py -A -s 192.168.1.100 -j DROP
 
-### Checking statistics
-```bash
+# List active rules
 sudo python3 src/control_plane/guard.py -L
+
+# Remove a rule
+sudo python3 src/control_plane/guard.py -D -s 192.168.1.100
 ```
 
-### Real-time Telemetry Monitor
-Launch the live eBPF map dashboard to track packet counts per source IP in real-time, extracted directly from `source_stats_map`:
+### Autonomous Flood Mitigation (`guard.py`)
 ```bash
+# Enable per-IP SYN flood auto-ban above 1000 PPS for 60 seconds
+sudo python3 src/control_plane/guard.py --auto-mitigate on --pps-threshold 1000 --ban-ttl 60 --syn-only
+
+# Inspect current kernel mitigation configuration
+sudo python3 src/control_plane/guard.py --show-config
+```
+
+### Real-Time Telemetry & SOC Exporters
+```bash
+# Live terminal dashboard (per-CPU aggregated)
 sudo python3 src/control_plane/telemetry.py
-```
 
-### Removing a rule
-```bash
-sudo python3 src/control_plane/guard.py -D -d 192.168.1.100
+# One-shot ECS 8.x JSON or Syslog CEF export
+sudo python3 src/control_plane/telemetry.py --format ecs --once
+sudo python3 src/control_plane/telemetry.py --format cef --once
+
+# Start Prometheus /metrics & /healthz exporter on 127.0.0.1:9108
+sudo python3 src/control_plane/metrics_server.py --port 9108
 ```
 
 ## Advanced Actions
 
-XDP-L2-Guard supports forwarding actions alongside standard filtering.
-
 ### Stateless NAT
-Rewrite destination IP for incoming packets to a new address:
 ```bash
 sudo python3 src/control_plane/guard.py -A -d 10.0.0.50 -j NAT --to-destination 10.0.0.200
 ```
 
-### Fast-path Redirect
-Push incoming traffic matching an IP immediately out of a different interface (e.g., `eth1`):
+### Fast-Path Redirect
 ```bash
 sudo python3 src/control_plane/guard.py -A -d 10.0.0.60 -j REDIRECT --oif eth1
 ```
 
 ## Testing and Demonstration
 
-The repository includes a self-contained Linux network namespace environment to safely test XDP filtering, forwarding, and telemetry on a simulated 3-node network (`ns1`, `ns2`, `ns3`).
+### Unit Tests (No Root Required)
+Control-plane ABI codecs, ECS/CEF/Prometheus formatters, CLI flag handling, and the HTTP metrics endpoint can be verified locally with `pytest`:
 
-See the [Demonstration Environment Guide](scripts/example/README.md) for a complete 5-terminal walkthrough.
+```bash
+python3 -m pytest -v
+```
+
+### Linux Network Namespace Lab
+The repository includes a self-contained 3-node Linux network namespace environment (`ns1`, `ns2`, `ns3`) to safely test XDP filtering, forwarding, and telemetry. See the [Demonstration Environment Guide](scripts/example/README.md) for the full walkthrough.
 
 <details>
 <summary>Visual Demonstration (Namespace Testbed Screenshots)</summary>
@@ -107,29 +122,31 @@ See the [Demonstration Environment Guide](scripts/example/README.md) for a compl
 
 ## Architecture
 
-XDP-L2-Guard employs a decoupled split-plane model. For full details, see the [Architecture Overview](docs/architecture.md), the [Developer Guide](docs/development.md), and the [Documentation Index](docs/README.md).
+XDP-L2-Guard v2 employs a decoupled split-plane model. For full details, see the [Architecture Overview](docs/architecture.md), the [Developer Guide](docs/development.md), and the [Documentation Index](docs/README.md).
 
 ![XDP-L2-Guard Layered Architecture](docs/images/architecture-xdp-layers.svg)
-
-- **Data Plane (Kernel Space):** Boundary-checked C code (`src/data_plane/filter.c`) hooks into the NIC's NAPI driver loop and evaluates rules stored in `action_map` and `dev_map`.
-- **Control Plane (User Space):** Python orchestration (`src/control_plane/`) compiles and binds the CO-RE eBPF object via `iproute2` and manages rules/telemetry through `bpftool`.
 
 <details>
 <summary>View repository structure</summary>
 
 ```text
-xdp-l2-guard/
+XDP-L2-Guard-v2/
+├── .github/workflows/ci.yml      # eBPF release/debug build check, ruff, pytest, shellcheck
+├── dashboards/
+│   └── grafana-xdp-guard.json    # Ready-to-import Grafana telemetry dashboard
 ├── src/
-│   ├── data_plane/         # Kernel Space (eBPF C code: filter.c, headers.h)
-│   └── control_plane/      # User Space (loader.py, guard.py, telemetry.py, utils.py)
+│   ├── data_plane/               # Kernel Space (filter.c, headers.h)
+│   └── control_plane/            # User Space (loader, guard, telemetry, bpf_codec, ecs_exporter, metrics_server)
+├── tests/                        # Unit tests for ABI codecs, CLI, ECS/CEF, Prometheus server
 ├── scripts/
-│   ├── example/            # 3-node namespace demonstration environment
-│   ├── pktgen_flood/       # High-performance packet flooder for stress testing
-│   └── setup_env.sh        # Dependency installation
-├── docs/                   # Architecture, dev guide, diagrams, and LaTeX manual
-├── .gitattributes          # Linguist language classification
-├── Makefile                # CO-RE compilation directives
-└── LICENSE                 # MIT License
+│   ├── example/                  # 3-node namespace demonstration environment
+│   ├── pktgen_flood/             # High-performance packet flooder for stress testing
+│   └── setup_env.sh              # Dependency installation
+├── docs/                         # Architecture, dev guide, diagrams, and LaTeX manual
+├── .gitattributes                # Linguist language classification
+├── Makefile                      # CO-RE release & DEBUG=1 compilation targets
+├── pyproject.toml                # pytest and ruff configuration
+└── LICENSE                       # MIT License
 ```
 
 </details>
@@ -138,13 +155,13 @@ xdp-l2-guard/
 
 | Framework | Control / Technique | Coverage |
 | :--- | :--- | :--- |
-| **MITRE ATT&CK** | `T1498` — Network Denial of Service | Driver-level ingress filtering prevents kernel socket-buffer exhaustion |
-| **MITRE ATT&CK Mitigation** | `M1037` — Filter Network Traffic | Dynamic per-source IP drop/redirect policies in eBPF `action_map` |
-| **MITRE D3FEND** | `D3-NF` — Network Traffic Filtering | Stateless L2/L3 packet inspection and forwarding before `sk_buff` allocation |
+| **MITRE ATT&CK** | `T1498` — Network Denial of Service | Driver-level ingress filtering + autonomous PPS/SYN rate-limiting prevent kernel socket-buffer exhaustion |
+| **MITRE ATT&CK Mitigation** | `M1037` — Filter Network Traffic | Dynamic `action_map` rules and TTL-based `rate_limit_map` bans |
+| **MITRE D3FEND** | `D3-NF` — Network Traffic Filtering | Stateless L2/L3/L4 packet inspection, forwarding, and ECS/CEF alerting before `sk_buff` allocation |
 
 ## Authors & Origin
 
-- **v2 Maintainer & Evolution:** Krzysztof Taraszkiewicz ([XDP-L2-Guard-v2](https://github.com/KTaraszkiewicz/XDP-L2-Guard-v2)) — independent continuation focused on Blue Team network defense, eBPF telemetry, and automated mitigation.
+- **v2 Maintainer & Evolution:** Krzysztof Taraszkiewicz ([XDP-L2-Guard-v2](https://github.com/KTaraszkiewicz/XDP-L2-Guard-v2)) — independent continuation focused on Blue Team network defense, lock-free eBPF telemetry, autonomous mitigation, and SOC integrations.
 - **Original Project Co-Authors:** Krzysztof Taraszkiewicz and Józef Sztabiński ([XDP-L2-Guard](https://github.com/KTaraszkiewicz/XDP-L2-Guard)), supervised by dr inż. Jerzy Demkowicz at Gdańsk University of Technology.
 
 ## License

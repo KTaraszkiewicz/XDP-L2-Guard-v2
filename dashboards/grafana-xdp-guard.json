@@ -1,0 +1,70 @@
+{
+  "title": "XDP-L2-Guard v2 — Blue Team Kernel Telemetry",
+  "uid": "xdp-l2-guard-v2",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "tags": ["ebpf", "xdp", "blue-team", "ddos-mitigation"],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Total Dropped Packets",
+      "gridPos": {"h": 6, "w": 6, "x": 0, "y": 0},
+      "targets": [
+        {
+          "expr": "xdp_guard_packets_dropped_total",
+          "legendFormat": "Dropped"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Active Mitigation Rules",
+      "gridPos": {"h": 6, "w": 6, "x": 6, "y": 0},
+      "targets": [
+        {
+          "expr": "xdp_guard_active_rules",
+          "legendFormat": "Rules"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Auto-Mitigation Status",
+      "gridPos": {"h": 6, "w": 6, "x": 12, "y": 0},
+      "targets": [
+        {
+          "expr": "xdp_guard_auto_mitigate_enabled",
+          "legendFormat": "Enabled"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Configured PPS Threshold",
+      "gridPos": {"h": 6, "w": 6, "x": 18, "y": 0},
+      "targets": [
+        {
+          "expr": "xdp_guard_pps_threshold",
+          "legendFormat": "PPS Threshold"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Top Source IPs (Packets/sec)",
+      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 6},
+      "targets": [
+        {
+          "expr": "topk(10, rate(xdp_guard_source_packets_total[1m]))",
+          "legendFormat": "{{source_ip}}"
+        }
+      ]
+    }
+  ]
+}

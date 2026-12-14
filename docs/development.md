@@ -1,6 +1,6 @@
-# XDP-L2-Guard Developer Guide
+# XDP-L2-Guard v2 Developer Guide
 
-This guide covers building, running in isolated network namespaces, debugging eBPF/XDP programs, and the planned v2.0 engineering roadmap.
+This guide covers building the CO-RE eBPF data plane, running unit tests, testing in isolated Linux network namespaces, and inspecting live eBPF maps.
 
 ---
 
@@ -12,18 +12,37 @@ Requirements: Ubuntu 22.04+ (Linux Kernel `5.15+`), `clang`, `llvm`, `libbpf-dev
 # Install dependencies
 ./scripts/setup_env.sh
 
-# Compile src/data_plane/filter.c -> src/data_plane/filter.o
+# Production release build (bpf_printk disabled on hot path)
 make
+
+# Debug build (enables XDP_DBG / bpf_printk to trace_pipe)
+make clean && make DEBUG=1
 
 # Clean build artifacts
 make clean
 ```
 
-The [Makefile](../Makefile) compiles `src/data_plane/filter.c` with `clang -O2 -g -Wall -target bpf -D__TARGET_ARCH_x86` using the host's multiarch include path (`gcc -print-multiarch`).
+The [Makefile](../Makefile) compiles `src/data_plane/filter.c` with `clang -O2 -g -Wall -Wextra -target bpf -D__TARGET_ARCH_x86` using the host's multiarch include path (`gcc -print-multiarch`).
 
 ---
 
-## 2. Safe Testing in Network Namespaces
+## 2. Unit Testing & Linting
+
+All control-plane codecs, CLI handlers, ECS/CEF formatters, and the Prometheus HTTP exporter are tested without root privileges or kernel hooks:
+
+```bash
+python3 -m pytest -v
+ruff check src/control_plane tests
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) automatically verifies:
+1. Release and `DEBUG=1` eBPF compilation with `clang -target bpf`, confirming `.maps`/`xdp` sections and asserting **zero `bpf_trace_printk` calls** in production builds.
+2. `ruff` linting and `pytest` unit tests across `src/control_plane` and `tests/`.
+3. `shellcheck` validation for all shell scripts.
+
+---
+
+## 3. Safe Testing in Network Namespaces
 
 Avoid attaching experimental XDP rules directly to your primary management interface. Use the bundled 3-node virtual topology (`ns1`, `ns2`, `ns3` linked by veth pairs):
 
@@ -35,7 +54,7 @@ Avoid attaching experimental XDP rules directly to your primary management inter
 
 ---
 
-## 3. Live Diagnostics & Inspection
+## 4. Live Diagnostics & Observability
 
 ```bash
 # Verify XDP attachment on interface
@@ -45,22 +64,14 @@ ip link show dev eth0
 sudo bpftool prog show
 sudo bpftool map list
 
-# Dump current filtering rules and per-source counters
-sudo bpftool -j map dump name action_map
-sudo bpftool -j map dump name source_stats_map
+# Dump per-CPU counters and auto-mitigation config
+sudo bpftool -j map dump name total_dropped
+sudo bpftool -j map dump name src_stats_map
+sudo bpftool -j map dump name guard_cfg_map
 
-# Stream kernel bpf_printk trace output (debug builds)
+# Start Prometheus exporter & import dashboards/grafana-xdp-guard.json
+sudo python3 src/control_plane/metrics_server.py --port 9108
+
+# Stream kernel trace output (only active when built with DEBUG=1)
 sudo cat /sys/kernel/debug/tracing/trace_pipe
 ```
-
----
-
-## 4. Known Limitations & Planned v2.0 Upgrades
-
-The current v1.x engine is a clean baseline for split-plane eBPF filtering. The following engineering improvements are planned for v2.0:
-
-1. **Zero-overhead production hot path:** Gate `bpf_printk()` calls in `src/data_plane/filter.c` behind `#ifdef DEBUG_XDP` so `trace_pipe` locking never throttles line-rate PPS.
-2. **Lock-free per-CPU counters:** Migrate `total_dropped` and `source_stats_map` to `BPF_MAP_TYPE_PERCPU_ARRAY` and `BPF_MAP_TYPE_PERCPU_HASH` to eliminate atomic `__sync_fetch_and_add` cache-line bouncing across cores.
-3. **Event-driven telemetry:** Replace `bpftool` 1-second subprocess polling with a `BPF_MAP_TYPE_RINGBUF` consumer and export Prometheus `/metrics` + JSON (ECS) security events.
-4. **Autonomous flood mitigation:** Add per-IP sliding-window / token-bucket PPS thresholds inside eBPF for automatic temporary `XDP_DROP` enforcement with TTL expiration.
-5. **CI/CD verification:** Add GitHub Actions workflows compiling `filter.o` with `clang -target bpf` and running `pytest`, `ruff`, and `shellcheck`.

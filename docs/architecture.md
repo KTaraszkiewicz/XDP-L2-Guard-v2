@@ -1,6 +1,6 @@
-# XDP-L2-Guard Architecture Overview
+# XDP-L2-Guard v2 Architecture Overview
 
-XDP-L2-Guard separates high-speed packet processing in the Linux kernel (**Data Plane**) from dynamic policy orchestration and monitoring in user space (**Control Plane**).
+XDP-L2-Guard v2 separates lock-free packet inspection and mitigation in the Linux kernel (**Data Plane**) from policy orchestration, SOC event normalization, and Prometheus/Grafana observability in user space (**Control Plane**).
 
 ![XDP-L2-Guard Layered Architecture](images/architecture-xdp-layers.svg)
 
@@ -9,24 +9,26 @@ XDP-L2-Guard separates high-speed packet processing in the Linux kernel (**Data 
 ## 1. Split-Plane Design
 
 ### Data Plane (`src/data_plane/filter.c`, `src/data_plane/headers.h`)
-The kernel-space program attaches to the `xdp` hook (`xdpdrv` native mode by default, or `xdpgeneric` via `--generic`) inside the NIC driver's NAPI poll loop, executing before `sk_buff` allocation.
+The kernel program attaches to the `xdp` hook (`xdpdrv` native mode by default, or `xdpgeneric` via `--generic`) inside the NIC driver's NAPI poll loop before `sk_buff` allocation. Production builds exclude `bpf_printk` (`XDP_DBG`) completely unless compiled with `DEBUG=1`.
 
 **Packet processing pipeline (`xdp_drop_logic`):**
-1. **Bounds-checked L2 parsing:** Validates `struct ethhdr` using `BOUNDS_CHECK` and passes non-IPv4 frames (`eth->h_proto != ETH_P_IP`) immediately (`XDP_PASS`).
-2. **Bounds-checked L3 parsing:** Validates `struct iphdr` and extracts `ip->saddr`.
-3. **Per-source telemetry:** Increments the packet counter for `src_ip` inside `source_stats_map`.
-4. **Policy lookup:** Queries `action_map` by `src_ip`:
-   - No matching rule → `XDP_PASS`
-   - `ACTION_DROP` → increments `total_dropped` and `cfg->dropped_packets`, returns `XDP_DROP`
-   - `ACTION_TX` → for ICMP Echo Requests (`ICMP_ECHO`), converts to `ICMP_ECHOREPLY`, adjusts checksum, swaps MAC & IP addresses (`swap_mac`, `swap_ip`), and bounces via `XDP_TX`
-   - `ACTION_REDIRECT` → optionally rewrites destination IP (`update_ip_checksum`) and forwards through `dev_map` via `bpf_redirect_map`
-   - `ACTION_NAT` → statelessly rewrites destination IP + IPv4 checksum (`update_ip_checksum`) and passes to stack (`XDP_PASS`)
+1. **Bounds-checked L2/L3 parsing:** Validates `struct ethhdr` and `struct iphdr` via `BOUNDS_CHECK`, passing non-IPv4 frames immediately (`XDP_PASS`).
+2. **L4 metadata extraction (`extract_l4_meta`):** For standard `ihl == 5` IPv4 headers, safely parses TCP/UDP ports and TCP flags for telemetry and SYN-flood filtering.
+3. **Lock-free per-CPU telemetry:** Increments `src_stats_map` (`BPF_MAP_TYPE_LRU_PERCPU_HASH`) without atomic locks and automatically evicts stale entries under spoofed-IP floods.
+4. **Autonomous flood mitigation (`guard_cfg_map` + `rate_limit_map`):** When `auto_mitigate_enabled == 1`, tracks per-source 1-second sliding windows using `bpf_ktime_get_ns()`. Sources exceeding `pps_threshold` receive a temporary ban (`ban_ttl_sec`), emit `EVENT_AUTO_BAN` into `events_rb`, and are dropped (`XDP_DROP`).
+5. **Explicit policy lookup (`action_map`):**
+   - `ACTION_DROP` → increments per-CPU `total_dropped`, samples `EVENT_RULE_DROP`, returns `XDP_DROP`
+   - `ACTION_TX` → bounces ICMP Echo Requests via `XDP_TX`
+   - `ACTION_REDIRECT` → optional DNAT + `bpf_redirect_map(&dev_map, ...)` + `EVENT_REDIRECT`
+   - `ACTION_NAT` → stateless destination IP rewrite + IPv4 checksum update
+   - `ACTION_PASS` → passes packet to the Linux network stack
 
 ### Control Plane (`src/control_plane/`)
-- **`loader.py`**: Compiles `filter.c` to CO-RE ELF (`make`), attaches the `xdp` section via `ip -force link set dev <iface> <mode> obj ...`, polls `action_map` for active drops, and detaches XDP on `SIGINT` / exit.
-- **`guard.py`**: Provides an `iptables`-inspired CLI (`-A`, `-D`, `-L`, `-s`/`-d`, `-j`, `--to-destination`, `--oif`) updating `action_map` and `dev_map` via `bpftool`.
-- **`telemetry.py`**: Queries `source_stats_map` via `bpftool -j map dump` to display live per-source packet counts.
-- **`utils.py`**: Shared logging and IP conversion helpers.
+- **`bpf_codec.py`**: Shared binary ABI codecs (`action_cfg` 24B, `guard_config` 16B, `xdp_event` 32B) and per-CPU `bpftool -j` parsers supporting both BTF and raw hex formats.
+- **`loader.py`**: Compiles `filter.c` (`make`, or `make DEBUG=1` with `--debug`), attaches to the NIC, and logs aggregated drops.
+- **`guard.py`**: Manages `action_map`, `dev_map`, and autonomous flood settings in `guard_cfg_map` (`--auto-mitigate`, `--pps-threshold`, `--ban-ttl`, `--syn-only`, `--show-config`).
+- **`telemetry.py`**: Aggregates per-CPU counters and outputs `table`, `json`, `ecs`, or `cef` formats.
+- **`ecs_exporter.py` & `metrics_server.py`**: Normalizes events to Elastic Common Schema (ECS 8.x) / Syslog CEF and exposes Prometheus `/metrics` and `/healthz` HTTP endpoints.
 
 ---
 
@@ -34,10 +36,13 @@ The kernel-space program attaches to the `xdp` hook (`xdpdrv` native mode by def
 
 | Map Name | BPF Map Type | Key | Value | Max Entries | Purpose |
 | :--- | :--- | :--- | :--- | :---: | :--- |
-| `action_map` | `BPF_MAP_TYPE_HASH` | `__u32` (IPv4 `saddr`) | `struct action_cfg` (`target`, `new_ip`, `ifindex`, `dropped_packets`) | `10000` | Stores per-source filtering/forwarding actions and drop counters |
-| `dev_map` | `BPF_MAP_TYPE_DEVMAP` | `__u32` (`ifindex`) | `__u32` (`ifindex`) | `256` | Enables fast-path `bpf_redirect_map` across interfaces |
-| `total_dropped` | `BPF_MAP_TYPE_ARRAY` | `__u32` (`0`) | `__u64` | `1` | Global dropped packet counter |
-| `source_stats_map` | `BPF_MAP_TYPE_HASH` | `__u32` (IPv4 `saddr`) | `__u64` | `10000` | Tracks total observed packets per source IP |
+| `action_map` | `BPF_MAP_TYPE_HASH` | `__u32` (IPv4 `saddr`) | `struct action_cfg` (24 B) | `10000` | Explicit per-source filtering/forwarding policies |
+| `dev_map` | `BPF_MAP_TYPE_DEVMAP` | `__u32` (`ifindex`) | `__u32` (`ifindex`) | `256` | Fast-path `bpf_redirect_map` interface table |
+| `total_dropped` | `BPF_MAP_TYPE_PERCPU_ARRAY` | `__u32` (`0`) | `__u64` | `1` | Lock-free per-CPU dropped packet counter |
+| `src_stats_map` | `BPF_MAP_TYPE_LRU_PERCPU_HASH` | `__u32` (IPv4 `saddr`) | `__u64` | `65536` | Lock-free per-CPU source traffic counter with LRU eviction |
+| `guard_cfg_map` | `BPF_MAP_TYPE_ARRAY` | `__u32` (`0`) | `struct guard_config` (16 B) | `1` | Runtime config for autonomous PPS/SYN mitigation |
+| `rate_limit_map` | `BPF_MAP_TYPE_LRU_HASH` | `__u32` (IPv4 `saddr`) | `struct rate_state` (24 B) | `65536` | Per-IP 1s window counter and active ban expiration timestamp |
+| `events_rb` | `BPF_MAP_TYPE_RINGBUF` | — | `struct xdp_event` (32 B) | `256 KiB` | Kernel-to-userspace security alert ring buffer |
 
 ---
 
@@ -46,8 +51,8 @@ The kernel-space program attaches to the `xdp` hook (`xdpdrv` native mode by def
 | Framework | ID | Mapping |
 | :--- | :--- | :--- |
 | **MITRE ATT&CK** | `T1498` | Mitigates Network Denial of Service at driver ingress prior to kernel TCP/IP stack exhaustion |
-| **MITRE ATT&CK Mitigation** | `M1037` | Filter Network Traffic via dynamic `action_map` rules |
-| **MITRE D3FEND** | `D3-NF` | Network Traffic Filtering at Layer 2 / Layer 3 boundary |
+| **MITRE ATT&CK Mitigation** | `M1037` | Filter Network Traffic via static `action_map` rules and autonomous `rate_limit_map` bans |
+| **MITRE D3FEND** | `D3-NF` | Network Traffic Filtering at Layer 2 / Layer 3 / Layer 4 boundary |
 
 ---
 
