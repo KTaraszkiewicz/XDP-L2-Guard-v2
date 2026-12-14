@@ -2,7 +2,33 @@
 
 XDP-L2-Guard v2 separates lock-free packet inspection and mitigation in the Linux kernel (**Data Plane**) from policy orchestration, SOC event normalization, and Prometheus/Grafana observability in user space (**Control Plane**).
 
-![XDP-L2-Guard Layered Architecture](images/architecture-xdp-layers.svg)
+```mermaid
+flowchart TB
+    subgraph DP["Data Plane (Kernel Space — eBPF / XDP before sk_buff)"]
+        NIC["NIC RX Ring (DMA)"] --> PARSE["L2/L3/L4 Parser (BOUNDS_CHECK)"]
+        PARSE --> STATS["src_stats_map (LRU_PERCPU_HASH)"]
+        PARSE --> AUTO{"Auto-Mitigation (guard_cfg_map + rate_limit_map)"}
+        AUTO -- "PPS > threshold / Active Ban" --> DROP["XDP_DROP + total_dropped (PERCPU_ARRAY)"]
+        AUTO -- "Below threshold" --> POL{"Policy Lookup (action_map)"}
+        POL -- "DROP" --> DROP
+        POL -- "TX (ICMP)" --> TX["XDP_TX (Fast Bounce)"]
+        POL -- "REDIRECT" --> REDIR["XDP_REDIRECT (dev_map + DNAT)"]
+        POL -- "PASS / NAT" --> STACK["Linux Network Stack (sk_buff)"]
+        DROP --> RB["events_rb (BPF_MAP_TYPE_RINGBUF)"]
+        REDIR --> RB
+    end
+
+    subgraph CP["Control Plane & SOC Observability (User Space)"]
+        LOADER["loader.py (CO-RE AOT + iproute2)"] --> PARSE
+        GUARD["guard.py CLI (-A/-D/-L, --auto-mitigate)"] --> POL
+        GUARD --> AUTO
+        STATS --> OBS["telemetry.py & metrics_server.py (PERCPU Aggregator)"]
+        DROP --> OBS
+        RB --> OBS
+        OBS --> PROM["Prometheus /metrics + Grafana Dashboard"]
+        OBS --> SIEM["SIEM Export (ECS 8.x JSON / Syslog CEF)"]
+    end
+```
 
 ---
 
