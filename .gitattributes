@@ -1,0 +1,3 @@
+scripts/** linguist-vendored
+docs/*.tex linguist-documentation
+docs/*.pdf linguist-documentation
