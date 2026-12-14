@@ -84,7 +84,8 @@ def main() -> None:
                     logger.info(f"Total dropped: {total_drops} | Active rules: {len(rules)}")
                     for rule in rules:
                         logger.info(
-                            f" -> Source [{rule.src_ip}] action={rule.action_name} blocked={rule.dropped_packets} pkts"
+                            f" -> Source [{rule.src_ip}] action={rule.action_name} "
+                            f"blocked={rule.dropped_packets} pkts"
                         )
                     print("-" * 50)
                 else:

@@ -43,7 +43,8 @@ def test_guard_add_nat_and_redirect() -> None:
 
     rc_redir = main(["-A", "-d", "10.0.0.60", "-j", "REDIRECT", "--oif", "eth1"], cmd_runner=runner)
     assert rc_redir == 0
-    assert any("bpftool map update id 11 key hex 04 00 00 00 value hex 04 00 00 00" in c for c in runner.commands)
+    expected_dev_cmd = "bpftool map update id 11 key hex 04 00 00 00 value hex 04 00 00 00"
+    assert any(expected_dev_cmd in c for c in runner.commands)
 
 
 def test_guard_list_rules(capsys) -> None:
@@ -60,9 +61,8 @@ def test_guard_list_rules(capsys) -> None:
 
 
 def test_guard_auto_mitigate_and_show_config(capsys) -> None:
-    cfg_hex = bytes_to_hex(
-        pack_guard_cfg(GuardConfig(auto_mitigate_enabled=True, pps_threshold=500, ban_ttl_sec=120, syn_only=True))
-    ).split()
+    cfg = GuardConfig(auto_mitigate_enabled=True, pps_threshold=500, ban_ttl_sec=120, syn_only=True)
+    cfg_hex = bytes_to_hex(pack_guard_cfg(cfg)).split()
     dump = json.dumps([{"key": ["00", "00", "00", "00"], "value": cfg_hex}])
     runner = FakeRunner(responses={"bpftool -j map dump id 12": CmdResult(0, dump)})
 
@@ -71,10 +71,9 @@ def test_guard_auto_mitigate_and_show_config(capsys) -> None:
         cmd_runner=runner,
     )
     assert rc_set == 0
-    expected_hex = bytes_to_hex(
-        pack_guard_cfg(GuardConfig(auto_mitigate_enabled=True, pps_threshold=500, ban_ttl_sec=120, syn_only=True))
-    )
-    assert any(f"bpftool map update id 12 key hex 00 00 00 00 value hex {expected_hex}" in c for c in runner.commands)
+    expected_hex = bytes_to_hex(pack_guard_cfg(cfg))
+    expected_cfg_cmd = f"bpftool map update id 12 key hex 00 00 00 00 value hex {expected_hex}"
+    assert any(expected_cfg_cmd in c for c in runner.commands)
 
     rc_show = main(["--show-config"], cmd_runner=runner)
     assert rc_show == 0

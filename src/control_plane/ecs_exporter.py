@@ -106,7 +106,7 @@ def render_prometheus_metrics(
         "# HELP xdp_guard_active_rules Current number of active filtering rules in action_map",
         "# TYPE xdp_guard_active_rules gauge",
         f"xdp_guard_active_rules {int(active_rules)}",
-        "# HELP xdp_guard_auto_mitigate_enabled Autonomous PPS flood mitigation status (1=enabled, 0=disabled)",
+        "# HELP xdp_guard_auto_mitigate_enabled Auto PPS flood mitigation status (1=on, 0=off)",
         "# TYPE xdp_guard_auto_mitigate_enabled gauge",
         f"xdp_guard_auto_mitigate_enabled {1 if auto_mitigate_enabled else 0}",
         "# HELP xdp_guard_pps_threshold Configured per-source PPS flood threshold",

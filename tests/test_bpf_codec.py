@@ -103,7 +103,8 @@ def test_percpu_source_stats_btf_and_raw_hex() -> None:
 
 
 def test_parse_action_and_guard_dumps() -> None:
-    raw_val = bytes_to_hex(pack_action_cfg(ACTION_REDIRECT, new_ip="10.0.0.9", ifindex=3, dropped_packets=7)).split()
+    packed = pack_action_cfg(ACTION_REDIRECT, new_ip="10.0.0.9", ifindex=3, dropped_packets=7)
+    raw_val = bytes_to_hex(packed).split()
     action_dump = json.dumps([{"key": ["c0", "a8", "00", "05"], "value": raw_val}])
     rules = parse_action_map_dump(action_dump)
     assert len(rules) == 1
