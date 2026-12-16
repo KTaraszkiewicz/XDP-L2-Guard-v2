@@ -93,6 +93,10 @@ docker compose -f docker-compose.observability.yml -f docker-compose.linux.yml u
 docker compose -f docker-compose.observability.yml --profile demo up -d
 ```
 
+![XDP-L2-Guard v2 Live Grafana Dashboard](docs/images/screenshot_grafana_v2.jpg)
+
+*Live Linux kernel test (`Ubuntu 26.04 / Linux 7.0`): autonomous mitigation enabled with `pps_threshold = 5`, mitigating a 20 PPS flood from `10.0.0.2` (3,470 packets dropped directly at the XDP layer).*
+
 ## Advanced Actions
 
 ### Stateless NAT
