@@ -2,19 +2,26 @@
   "title": "XDP-L2-Guard v2 — Blue Team Kernel Telemetry",
   "uid": "xdp-l2-guard-v2",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
   "tags": ["ebpf", "xdp", "blue-team", "ddos-mitigation"],
   "panels": [
     {
       "id": 1,
       "type": "stat",
       "title": "Total Dropped Packets",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 6, "w": 6, "x": 0, "y": 0},
       "targets": [
         {
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
           "expr": "xdp_guard_packets_dropped_total",
-          "legendFormat": "Dropped"
+          "legendFormat": "Dropped",
+          "refId": "A"
         }
       ]
     },
@@ -22,11 +29,14 @@
       "id": 2,
       "type": "stat",
       "title": "Active Mitigation Rules",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 6, "w": 6, "x": 6, "y": 0},
       "targets": [
         {
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
           "expr": "xdp_guard_active_rules",
-          "legendFormat": "Rules"
+          "legendFormat": "Rules",
+          "refId": "A"
         }
       ]
     },
@@ -34,11 +44,14 @@
       "id": 3,
       "type": "stat",
       "title": "Auto-Mitigation Status",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 6, "w": 6, "x": 12, "y": 0},
       "targets": [
         {
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
           "expr": "xdp_guard_auto_mitigate_enabled",
-          "legendFormat": "Enabled"
+          "legendFormat": "Enabled",
+          "refId": "A"
         }
       ]
     },
@@ -46,23 +59,44 @@
       "id": 4,
       "type": "stat",
       "title": "Configured PPS Threshold",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 6, "w": 6, "x": 18, "y": 0},
       "targets": [
         {
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
           "expr": "xdp_guard_pps_threshold",
-          "legendFormat": "PPS Threshold"
+          "legendFormat": "PPS Threshold",
+          "refId": "A"
         }
       ]
     },
     {
       "id": 5,
       "type": "timeseries",
-      "title": "Top Source IPs (Packets/sec)",
-      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 6},
+      "title": "Drop Rate (Packets/sec)",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 10, "w": 12, "x": 0, "y": 6},
       "targets": [
         {
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "expr": "rate(xdp_guard_packets_dropped_total[1m])",
+          "legendFormat": "Dropped PPS",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Top Source IPs (Packets/sec)",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 10, "w": 12, "x": 12, "y": 6},
+      "targets": [
+        {
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
           "expr": "topk(10, rate(xdp_guard_source_packets_total[1m]))",
-          "legendFormat": "{{source_ip}}"
+          "legendFormat": "{{source_ip}}",
+          "refId": "A"
         }
       ]
     }

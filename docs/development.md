@@ -69,8 +69,12 @@ sudo bpftool -j map dump name total_dropped
 sudo bpftool -j map dump name src_stats_map
 sudo bpftool -j map dump name guard_cfg_map
 
-# Start Prometheus exporter & import dashboards/grafana-xdp-guard.json
-sudo python3 src/control_plane/metrics_server.py --port 9108
+# Start Prometheus exporter & one-command Grafana/Prometheus stack (http://localhost:3000)
+sudo python3 src/control_plane/metrics_server.py --host 0.0.0.0 --port 9108
+docker compose -f docker-compose.observability.yml up -d
+
+# Or run standalone demo telemetry without eBPF/root
+docker compose -f docker-compose.observability.yml --profile demo up -d
 
 # Stream kernel trace output (only active when built with DEBUG=1)
 sudo cat /sys/kernel/debug/tracing/trace_pipe

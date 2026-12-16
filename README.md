@@ -78,8 +78,19 @@ sudo python3 src/control_plane/telemetry.py
 sudo python3 src/control_plane/telemetry.py --format ecs --once
 sudo python3 src/control_plane/telemetry.py --format cef --once
 
-# Start Prometheus /metrics & /healthz exporter on 127.0.0.1:9108
-sudo python3 src/control_plane/metrics_server.py --port 9108
+# Start Prometheus /metrics & /healthz exporter on 0.0.0.0:9108
+sudo python3 src/control_plane/metrics_server.py --host 0.0.0.0 --port 9108
+```
+
+#### One-Command Grafana & Prometheus Dashboards (Auto-Provisioned)
+Launch Prometheus + Grafana with the [XDP-L2-Guard dashboard](dashboards/grafana-xdp-guard.json) pre-configured at `http://localhost:3000`:
+
+```bash
+# With live eBPF metrics_server running on host:9108
+docker compose -f docker-compose.observability.yml up -d
+
+# Or standalone demo mode (no Linux/eBPF required, simulated flood telemetry)
+docker compose -f docker-compose.observability.yml --profile demo up -d
 ```
 
 ## Advanced Actions
@@ -157,22 +168,26 @@ flowchart TB
 
 ```text
 XDP-L2-Guard-v2/
-├── .github/workflows/ci.yml      # eBPF release/debug build check, ruff, pytest, shellcheck
+├── .github/workflows/ci.yml        # eBPF release/debug build check, ruff, pytest, shellcheck
 ├── dashboards/
-│   └── grafana-xdp-guard.json    # Ready-to-import Grafana telemetry dashboard
+│   └── grafana-xdp-guard.json      # Auto-provisioned Grafana telemetry dashboard
+├── observability/
+│   ├── prometheus.yml              # Prometheus scrape configuration
+│   └── grafana/provisioning/       # Auto-provisioned datasource & dashboard provider
 ├── src/
-│   ├── data_plane/               # Kernel Space (filter.c, headers.h)
-│   └── control_plane/            # User Space (loader, guard, telemetry, bpf_codec, ecs_exporter, metrics_server)
-├── tests/                        # Unit tests for ABI codecs, CLI, ECS/CEF, Prometheus server
+│   ├── data_plane/                 # Kernel Space (filter.c, headers.h)
+│   └── control_plane/              # User Space (loader, guard, telemetry, bpf_codec, ecs_exporter, metrics_server)
+├── tests/                          # Unit tests for ABI codecs, CLI, ECS/CEF, Prometheus server
 ├── scripts/
-│   ├── example/                  # 3-node namespace demonstration environment
-│   ├── pktgen_flood/             # High-performance packet flooder for stress testing
-│   └── setup_env.sh              # Dependency installation
-├── docs/                         # Architecture, dev guide, diagrams, and LaTeX manual
-├── .gitattributes                # Linguist language classification
-├── Makefile                      # CO-RE release & DEBUG=1 compilation targets
-├── pyproject.toml                # pytest and ruff configuration
-└── LICENSE                       # MIT License
+│   ├── example/                    # 3-node namespace demonstration environment
+│   ├── pktgen_flood/               # High-performance packet flooder for stress testing
+│   └── setup_env.sh                # Dependency installation
+├── docs/                           # Architecture, dev guide, diagrams, and LaTeX manual
+├── docker-compose.observability.yml
+├── .gitattributes                  # Linguist language classification
+├── Makefile                        # CO-RE release & DEBUG=1 compilation targets
+├── pyproject.toml                  # pytest and ruff configuration
+└── LICENSE                         # MIT License
 ```
 
 </details>

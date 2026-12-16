@@ -8,7 +8,7 @@ ifeq ($(DEBUG),1)
 BPF_CFLAGS += -DDEBUG_XDP
 endif
 
-.PHONY: all debug clean test
+.PHONY: all debug clean test observability observability-demo
 
 all: $(DATA_PLANE_DIR)/filter.o
 
@@ -25,3 +25,9 @@ clean:
 
 test:
 	python3 -m pytest -v
+
+observability:
+	docker compose -f docker-compose.observability.yml up -d
+
+observability-demo:
+	docker compose -f docker-compose.observability.yml --profile demo up -d

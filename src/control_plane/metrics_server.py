@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import subprocess
+import threading
+import time
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -42,6 +45,58 @@ class MetricsSnapshot:
 
 
 MetricsProvider = Callable[[], MetricsSnapshot]
+
+
+class DemoMetricsProvider:
+    """Monotonic synthetic telemetry generator for live Grafana/Prometheus demos."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._start = self._clock()
+        self._last = self._start
+        self._total_dropped = 0
+        self._sources: dict[str, int] = {
+            "10.0.0.2": 0,
+            "203.0.113.45": 0,
+            "198.51.100.7": 0,
+            "192.0.2.88": 0,
+        }
+
+    def __call__(self) -> MetricsSnapshot:
+        with self._lock:
+            now = self._clock()
+            dt = max(0.05, now - self._last)
+            elapsed = max(0.0, now - self._start)
+            self._last = now
+
+            wave = 0.5 + 0.5 * math.sin(elapsed / 8.0)
+            burst = 1.0 if (int(elapsed) % 20) < 10 else 0.25
+
+            inc_map = {
+                "10.0.0.2": max(1, int(dt * (180 + 420 * burst))),
+                "203.0.113.45": max(1, int(dt * (90 + 310 * wave))),
+                "198.51.100.7": max(1, int(dt * (45 + 110 * wave))),
+                "192.0.2.88": max(1, int(dt * 30)),
+            }
+            for ip_addr, delta in inc_map.items():
+                self._sources[ip_addr] += delta
+
+            dropped_delta = int(inc_map["10.0.0.2"] * 0.85 + inc_map["203.0.113.45"] * 0.6)
+            self._total_dropped += max(1, dropped_delta)
+
+            sorted_sources = sorted(self._sources.items(), key=lambda row: row[1], reverse=True)
+            return MetricsSnapshot(
+                total_dropped=self._total_dropped,
+                source_stats=sorted_sources,
+                active_rules=3,
+                guard_config=GuardConfig(
+                    auto_mitigate_enabled=True,
+                    pps_threshold=1000,
+                    ban_ttl_sec=60,
+                    syn_only=True,
+                ),
+            )
 
 
 def _bpftool_dump(map_name: str) -> str:
@@ -126,12 +181,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=9108, help="Listen port (default: 9108)")
     parser.add_argument("--ecs-log", default=None, help="Optional ECS JSONL file path reference")
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Serve synthetic monotonic flood telemetry without requiring eBPF/bpftool",
+    )
     args = parser.parse_args(argv)
 
     ecs_path = Path(args.ecs_log) if args.ecs_log else None
-    server = create_metrics_server(host=args.host, port=args.port, ecs_log_path=ecs_path)
+    provider: MetricsProvider = DemoMetricsProvider() if args.demo else collect_bpftool_snapshot
+    server = create_metrics_server(
+        host=args.host,
+        port=args.port,
+        provider=provider,
+        ecs_log_path=ecs_path,
+    )
     actual_host, actual_port = server.server_address[:2]
-    print(f"Serving XDP-L2-Guard metrics on http://{actual_host}:{actual_port}/metrics")
+    mode = "DEMO" if args.demo else "eBPF"
+    print(f"Serving XDP-L2-Guard [{mode}] metrics on http://{actual_host}:{actual_port}/metrics")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
