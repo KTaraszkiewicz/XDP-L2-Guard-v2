@@ -120,3 +120,148 @@ def test_parse_action_and_guard_dumps() -> None:
     assert cfg.pps_threshold == 750
     assert cfg.ban_ttl_sec == 90
     assert cfg.syn_only is False
+
+
+def test_bpftool_v7_multimap_total_dropped_and_src_stats_aggregation() -> None:
+    u64_5 = [f"0x{b:02x}" for b in struct.pack("<Q", 5)]
+    u64_9 = [f"0x{b:02x}" for b in struct.pack("<Q", 9)]
+    u64_0 = [f"0x{b:02x}" for b in struct.pack("<Q", 0)]
+
+    total_dump = json.dumps(
+        [
+            {
+                "id": 63,
+                "type": "percpu_array",
+                "name": "total_dropped",
+                "elements": [
+                    {
+                        "key": ["0x00", "0x00", "0x00", "0x00"],
+                        "values": [{"cpu": 0, "value": u64_5}, {"cpu": 1, "value": u64_0}],
+                        "formatted": {"key": 0, "values": [{"cpu": 0, "value": 5}]},
+                    }
+                ],
+            },
+            {
+                "id": 70,
+                "type": "percpu_array",
+                "name": "total_dropped",
+                "elements": [
+                    {
+                        "key": ["0x00", "0x00", "0x00", "0x00"],
+                        "values": [{"cpu": 0, "value": u64_9}],
+                    }
+                ],
+            },
+        ]
+    )
+    assert parse_total_dropped_dump(total_dump) == 14
+
+    src_dump = json.dumps(
+        [
+            {
+                "id": 58,
+                "name": "src_stats_map",
+                "elements": [
+                    {
+                        "key": ["0x0a", "0x00", "0x00", "0x02"],
+                        "values": [{"cpu": 0, "value": u64_5}, {"cpu": 1, "value": u64_9}],
+                    }
+                ],
+            },
+            {
+                "id": 65,
+                "name": "src_stats_map",
+                "elements": [
+                    {
+                        "key": ["0x0a", "0x00", "0x00", "0x02"],
+                        "values": [{"cpu": 0, "value": u64_5}],
+                    },
+                    {
+                        "key": ["0x0a", "0x00", "0x00", "0x03"],
+                        "values": [{"cpu": 0, "value": u64_9}],
+                    },
+                ],
+            },
+        ]
+    )
+    stats = parse_source_stats_dump(src_dump)
+    assert stats == [("10.0.0.2", 19), ("10.0.0.3", 9)]
+
+
+def test_bpftool_v7_multimap_action_and_guard_cfg() -> None:
+    action_dump = json.dumps(
+        [
+            {
+                "id": 61,
+                "name": "action_map",
+                "elements": [
+                    {
+                        "key": ["0x0a", "0x00", "0x00", "0x02"],
+                        "formatted": {
+                            "key": 33554442,
+                            "value": {
+                                "target": 1,
+                                "new_ip": 0,
+                                "ifindex": 0,
+                                "dropped_packets": 12,
+                            },
+                        },
+                    }
+                ],
+            },
+            {"id": 68, "name": "action_map", "elements": []},
+        ]
+    )
+    rules = parse_action_map_dump(action_dump)
+    assert len(rules) == 1
+    assert rules[0].src_ip == "10.0.0.2"
+    assert rules[0].action_name == "DROP"
+    assert rules[0].dropped_packets == 12
+
+    guard_dump = json.dumps(
+        [
+            {
+                "id": 59,
+                "name": "guard_cfg_map",
+                "elements": [
+                    {
+                        "key": ["0x00", "0x00", "0x00", "0x00"],
+                        "formatted": {
+                            "key": 0,
+                            "value": {
+                                "auto_mitigate_enabled": 0,
+                                "pps_threshold": 0,
+                                "ban_ttl_sec": 0,
+                                "syn_only": 0,
+                            },
+                        },
+                    }
+                ],
+            },
+            {
+                "id": 66,
+                "name": "guard_cfg_map",
+                "elements": [
+                    {
+                        "key": ["0x00", "0x00", "0x00", "0x00"],
+                        "formatted": {
+                            "key": 0,
+                            "value": {
+                                "auto_mitigate_enabled": 1,
+                                "pps_threshold": 250,
+                                "ban_ttl_sec": 30,
+                                "syn_only": 1,
+                            },
+                        },
+                    }
+                ],
+            },
+        ]
+    )
+    cfg = parse_guard_config_dump(guard_dump)
+    assert cfg == GuardConfig(
+        auto_mitigate_enabled=True,
+        pps_threshold=250,
+        ban_ttl_sec=30,
+        syn_only=True,
+    )

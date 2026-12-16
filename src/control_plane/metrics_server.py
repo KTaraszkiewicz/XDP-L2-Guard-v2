@@ -124,6 +124,12 @@ def collect_bpftool_snapshot() -> MetricsSnapshot:
     )
 
 
+class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer with SO_REUSEADDR enabled for fast restarts."""
+
+    allow_reuse_address = True
+
+
 def create_metrics_server(
     host: str = "127.0.0.1",
     port: int = 9108,
@@ -173,7 +179,7 @@ def create_metrics_server(
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             return
 
-    return ThreadingHTTPServer((host, port), MetricsHandler)
+    return ReusableThreadingHTTPServer((host, port), MetricsHandler)
 
 
 def main(argv: list[str] | None = None) -> int:

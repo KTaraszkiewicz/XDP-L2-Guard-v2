@@ -34,9 +34,10 @@ sudo apt install -y \
     net-tools
 
 # 3. Install Python Dependencies for Orchestrator & Graphs
-echo "[*] Installing Python libraries (matplotlib, numpy)..."
+echo "[*] Installing Python libraries (matplotlib, numpy, pytest)..."
 sudo apt install -y \
     python3-pip \
+    python3-pytest \
     python3-matplotlib \
     python3-numpy \
     python3-psutil

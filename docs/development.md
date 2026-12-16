@@ -71,7 +71,7 @@ sudo bpftool -j map dump name guard_cfg_map
 
 # Start Prometheus exporter & one-command Grafana/Prometheus stack (http://localhost:3000)
 sudo python3 src/control_plane/metrics_server.py --host 0.0.0.0 --port 9108
-docker compose -f docker-compose.observability.yml up -d
+docker compose -f docker-compose.observability.yml -f docker-compose.linux.yml up -d
 
 # Or run standalone demo telemetry without eBPF/root
 docker compose -f docker-compose.observability.yml --profile demo up -d

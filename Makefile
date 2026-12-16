@@ -27,7 +27,7 @@ test:
 	python3 -m pytest -v
 
 observability:
-	docker compose -f docker-compose.observability.yml up -d
+	docker compose -f docker-compose.observability.yml -f docker-compose.linux.yml up -d
 
 observability-demo:
 	docker compose -f docker-compose.observability.yml --profile demo up -d

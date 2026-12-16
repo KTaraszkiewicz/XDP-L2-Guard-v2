@@ -1,0 +1,14 @@
+services:
+  prometheus:
+    network_mode: host
+    ports: !reset []
+    volumes:
+      - ./observability/prometheus.linux.yml:/etc/prometheus/prometheus.yml:ro
+
+  grafana:
+    network_mode: host
+    ports: !reset []
+    volumes:
+      - ./observability/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./observability/grafana/provisioning-linux/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./dashboards:/var/lib/grafana/dashboards:ro

@@ -86,10 +86,10 @@ sudo python3 src/control_plane/metrics_server.py --host 0.0.0.0 --port 9108
 Launch Prometheus + Grafana with the [XDP-L2-Guard dashboard](dashboards/grafana-xdp-guard.json) pre-configured at `http://localhost:3000`:
 
 ```bash
-# With live eBPF metrics_server running on host:9108
-docker compose -f docker-compose.observability.yml up -d
+# Linux with live eBPF metrics_server (host networking avoids UFW bridge blocks):
+docker compose -f docker-compose.observability.yml -f docker-compose.linux.yml up -d
 
-# Or standalone demo mode (no Linux/eBPF required, simulated flood telemetry)
+# Or standalone demo mode (no Linux/eBPF required, simulated flood telemetry):
 docker compose -f docker-compose.observability.yml --profile demo up -d
 ```
 
@@ -184,6 +184,7 @@ XDP-L2-Guard-v2/
 │   └── setup_env.sh                # Dependency installation
 ├── docs/                           # Architecture, dev guide, diagrams, and LaTeX manual
 ├── docker-compose.observability.yml
+├── docker-compose.linux.yml        # Host-network override for Linux hosts with UFW
 ├── .gitattributes                  # Linguist language classification
 ├── Makefile                        # CO-RE release & DEBUG=1 compilation targets
 ├── pyproject.toml                  # pytest and ruff configuration

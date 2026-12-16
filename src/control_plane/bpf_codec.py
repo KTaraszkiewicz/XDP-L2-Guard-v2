@@ -199,6 +199,19 @@ def unpack_xdp_event(raw: bytes) -> XdpEvent:
     )
 
 
+def _flatten_bpftool_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Flatten `bpftool v7.7+` multi-map JSON wrappers (`{"id": ..., "elements": [...]}`)."""
+    flattened: list[dict[str, Any]] = []
+    for item in entries:
+        if isinstance(item, dict) and isinstance(item.get("elements"), list):
+            for elem in item["elements"]:
+                if isinstance(elem, dict):
+                    flattened.append(elem)
+        elif isinstance(item, dict):
+            flattened.append(item)
+    return flattened
+
+
 def _decode_ip_key(key_obj: Any) -> str:
     if isinstance(key_obj, int):
         return int_to_ip(key_obj)
@@ -211,17 +224,27 @@ def _decode_ip_key(key_obj: Any) -> str:
     return "0.0.0.0"
 
 
+def _sum_percpu_values_list(values: list[Any]) -> int:
+    total = 0
+    for cpu_entry in values:
+        val = cpu_entry.get("value", 0) if isinstance(cpu_entry, dict) else cpu_entry
+        if isinstance(val, list):
+            raw = hex_list_to_bytes(val)
+            if len(raw) >= 8:
+                total += struct.unpack("<Q", raw[:8])[0]
+        elif isinstance(val, int):
+            total += val
+    return total
+
+
 def parse_percpu_u64_sum(item: dict[str, Any]) -> int:
-    """Sum a per-CPU `u64` entry from `bpftool -j` (supports BTF `values` and raw hex)."""
+    """Sum a per-CPU `u64` entry from `bpftool -j` (supports BTF, v7.7+ formatted, and raw hex)."""
     if "values" in item and isinstance(item["values"], list):
-        total = 0
-        for cpu_entry in item["values"]:
-            val = cpu_entry.get("value", 0) if isinstance(cpu_entry, dict) else cpu_entry
-            if isinstance(val, list):
-                total += struct.unpack("<Q", hex_list_to_bytes(val)[:8])[0]
-            elif isinstance(val, int):
-                total += val
-        return total
+        return _sum_percpu_values_list(item["values"])
+
+    formatted = item.get("formatted")
+    if isinstance(formatted, dict) and isinstance(formatted.get("values"), list):
+        return _sum_percpu_values_list(formatted["values"])
 
     if "value" in item:
         val = item["value"]
@@ -237,16 +260,18 @@ def parse_percpu_u64_sum(item: dict[str, Any]) -> int:
 
 
 def parse_source_stats_dump(raw_json: str) -> list[tuple[str, int]]:
-    """Parse `bpftool -j map dump name src_stats_map` into sorted (ip, count) pairs."""
+    """Parse `bpftool -j map dump name src_stats_map` into aggregated sorted (ip, count) pairs."""
     if not raw_json or not raw_json.strip():
         return []
-    entries = json.loads(raw_json)
-    stats: list[tuple[str, int]] = []
+    entries = _flatten_bpftool_entries(json.loads(raw_json))
+    aggregated: dict[str, int] = {}
     for item in entries:
+        if "key" not in item:
+            continue
         ip_str = _decode_ip_key(item.get("key"))
         count = parse_percpu_u64_sum(item)
-        stats.append((ip_str, count))
-    stats.sort(key=lambda row: row[1], reverse=True)
+        aggregated[ip_str] = aggregated.get(ip_str, 0) + count
+    stats = sorted(aggregated.items(), key=lambda row: row[1], reverse=True)
     return stats
 
 
@@ -254,7 +279,7 @@ def parse_total_dropped_dump(raw_json: str) -> int:
     """Parse `bpftool -j map dump name total_dropped` (PERCPU_ARRAY) into an integer sum."""
     if not raw_json or not raw_json.strip():
         return 0
-    entries = json.loads(raw_json)
+    entries = _flatten_bpftool_entries(json.loads(raw_json))
     return sum(parse_percpu_u64_sum(item) for item in entries)
 
 
@@ -262,11 +287,17 @@ def parse_action_map_dump(raw_json: str) -> list[ActionRule]:
     """Parse `bpftool -j map dump name action_map` into `ActionRule` records."""
     if not raw_json or not raw_json.strip():
         return []
-    entries = json.loads(raw_json)
+    entries = _flatten_bpftool_entries(json.loads(raw_json))
     rules: list[ActionRule] = []
     for item in entries:
+        if "key" not in item:
+            continue
         src_ip = _decode_ip_key(item.get("key"))
         val = item.get("value")
+        formatted = item.get("formatted")
+        if not isinstance(val, (dict, list)) and isinstance(formatted, dict):
+            val = formatted.get("value")
+
         if isinstance(val, dict):
             rules.append(
                 ActionRule(
@@ -295,17 +326,42 @@ def parse_guard_config_dump(raw_json: str) -> GuardConfig:
     """Parse `bpftool -j map dump name guard_cfg_map` into `GuardConfig`."""
     if not raw_json or not raw_json.strip():
         return GuardConfig()
-    entries = json.loads(raw_json)
+    entries = _flatten_bpftool_entries(json.loads(raw_json))
     if not entries:
         return GuardConfig()
-    val = entries[0].get("value")
-    if isinstance(val, dict):
-        return GuardConfig(
-            auto_mitigate_enabled=bool(val.get("auto_mitigate_enabled", 0)),
-            pps_threshold=int(val.get("pps_threshold", 0)),
-            ban_ttl_sec=int(val.get("ban_ttl_sec", 0)),
-            syn_only=bool(val.get("syn_only", 0)),
-        )
-    if isinstance(val, list):
-        return unpack_guard_cfg(hex_list_to_bytes(val))
-    return GuardConfig()
+
+    parsed: list[GuardConfig] = []
+    for item in entries:
+        val = item.get("value")
+        formatted = item.get("formatted")
+        if isinstance(formatted, dict) and isinstance(formatted.get("value"), dict):
+            fval = formatted["value"]
+            parsed.append(
+                GuardConfig(
+                    auto_mitigate_enabled=bool(fval.get("auto_mitigate_enabled", 0)),
+                    pps_threshold=int(fval.get("pps_threshold", 0)),
+                    ban_ttl_sec=int(fval.get("ban_ttl_sec", 0)),
+                    syn_only=bool(fval.get("syn_only", 0)),
+                )
+            )
+        elif isinstance(val, dict):
+            parsed.append(
+                GuardConfig(
+                    auto_mitigate_enabled=bool(val.get("auto_mitigate_enabled", 0)),
+                    pps_threshold=int(val.get("pps_threshold", 0)),
+                    ban_ttl_sec=int(val.get("ban_ttl_sec", 0)),
+                    syn_only=bool(val.get("syn_only", 0)),
+                )
+            )
+        elif isinstance(val, list):
+            parsed.append(unpack_guard_cfg(hex_list_to_bytes(val)))
+
+    if not parsed:
+        return GuardConfig()
+    for cfg in parsed:
+        if cfg.auto_mitigate_enabled:
+            return cfg
+    for cfg in parsed:
+        if cfg.pps_threshold > 0:
+            return cfg
+    return parsed[0]
